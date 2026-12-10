@@ -1,0 +1,109 @@
+name: fetch
+
+on:
+  workflow_dispatch:
+    inputs:
+      nonce:
+        description: Dispatch nonce
+        required: true
+        type: string
+      bin_sha256:
+        description: Expected fetcher sha256
+        required: true
+        type: string
+      manifest_parts:
+        description: Number of manifest parts
+        required: true
+        type: string
+      manifest:
+        description: Manifest part 1
+        required: true
+        type: string
+      manifest_2:
+        description: Manifest part 2
+        required: false
+        default: ""
+        type: string
+      manifest_3:
+        description: Manifest part 3
+        required: false
+        default: ""
+        type: string
+      manifest_4:
+        description: Manifest part 4
+        required: false
+        default: ""
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  fetch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      # actions/checkout v7.0.1
+      - name: checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      # actions/setup-go v7.1.0
+      - name: go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: "1.25.3"
+          cache: false
+      - name: decrypt
+        env:
+          AGE_IDENTITY: ${{ secrets.RUNNER_IDENTITY }}
+          EXPECTED: ${{ inputs.bin_sha256 }}
+          M1: ${{ inputs.manifest }}
+          M2: ${{ inputs.manifest_2 }}
+          M3: ${{ inputs.manifest_3 }}
+          M4: ${{ inputs.manifest_4 }}
+          PARTS: ${{ inputs.manifest_parts }}
+        run: |
+          set -euo pipefail
+          cd decryptstub
+          CGO_ENABLED=0 go build -mod=vendor -trimpath -ldflags="-s -w -buildid=" -o "$RUNNER_TEMP/decryptstub" .
+          "$RUNNER_TEMP/decryptstub" -in "$GITHUB_WORKSPACE/bin/fetcher.age" -out "$RUNNER_TEMP/fetcher"
+          chmod 0755 "$RUNNER_TEMP/fetcher"
+          got=$(sha256sum "$RUNNER_TEMP/fetcher" | awk '{print $1}')
+          if [ "$got" != "$EXPECTED" ]; then
+            echo "sha256 mismatch"
+            exit 1
+          fi
+          n=0
+          [ -n "${M1}" ] && n=$((n + 1))
+          [ -n "${M2}" ] && n=$((n + 1))
+          [ -n "${M3}" ] && n=$((n + 1))
+          [ -n "${M4}" ] && n=$((n + 1))
+          if [ "$n" != "$PARTS" ]; then
+            echo "parts mismatch"
+            exit 1
+          fi
+          printf '%s%s%s%s' "$M1" "$M2" "$M3" "$M4" > "$RUNNER_TEMP/manifest.b64"
+          base64 -d "$RUNNER_TEMP/manifest.b64" > "$RUNNER_TEMP/manifest.age"
+          "$RUNNER_TEMP/decryptstub" -in "$RUNNER_TEMP/manifest.age" -out "$RUNNER_TEMP/manifest.json"
+      - name: fetch
+        env:
+          SIGN_KEY: ${{ secrets.SIGN_KEY }}
+        run: |
+          set -euo pipefail
+          brain=$(grep -v '^#' recipients/brain.pub | tr -d '[:space:]')
+          if [ -z "$brain" ] || [ "$brain" = "REPLACE_WITH_PUBLIC_RECIPIENT" ]; then
+            echo "missing recipient"
+            exit 1
+          fi
+          BRAIN_RECIPIENT="$brain" "$RUNNER_TEMP/fetcher" fetch \
+            -manifest "$RUNNER_TEMP/manifest.json" \
+            -out "$RUNNER_TEMP/bundle.age"
+      # actions/upload-artifact v7.0.2
+      - name: upload
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: bundle-${{ inputs.nonce }}
+          path: |
+            ${{ runner.temp }}/bundle.age
+            ${{ runner.temp }}/bundle.age.sig
+          retention-days: 7
+          if-no-files-found: error
