@@ -1,4 +1,5 @@
 name: fetch
+run-name: fetch ${{ inputs.nonce }}
 
 on:
   workflow_dispatch:
