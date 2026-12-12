@@ -36,10 +36,11 @@ on:
         default: ""
         type: string
   schedule:
-    # 03:30 to 08:30 UTC
-    - cron: '30 3-8 * * *'
-    # 10:00, 11:00, 12:00, 13:00, 14:00 UTC
-    - cron: '0 4-8 * * *'
+    # The private chain starts at 08:00 and 09:00 UTC (3 am Central under CDT and CST); these pick up what it publishes on the inbox.
+    # 08:30 to 12:30 UTC
+    - cron: '30 8-12 * * *'
+    # 09:00 to 13:00 UTC
+    - cron: '0 9-13 * * *'
 
 permissions:
   contents: read
