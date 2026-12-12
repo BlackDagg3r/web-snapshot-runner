@@ -1,0 +1,69 @@
+name: clock
+
+# Starts the dashboard update at 03:00 America/Chicago. GitHub fires scheduled workflows hours late, so this job waits in hops under the
+# 6 h job limit and re-dispatches itself; the cron only restarts the chain if a hop was lost. At 03:00 it pushes a clock-* tag at the
+# private repo's main with that repo's deploy key, and the tag push starts the update there.
+
+on:
+  workflow_dispatch:
+    inputs:
+      fire_now:
+        description: Start the update now instead of waiting for 03:00 (a test)
+        type: boolean
+        default: false
+  schedule:
+    - cron: '23 */6 * * *'
+
+permissions:
+  actions: write
+
+concurrency:
+  group: ${{ inputs.fire_now && format('clock-test-{0}', github.run_id) || 'clock' }}
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 350
+    steps:
+      - name: wait for 03:00 America/Chicago, or one hop
+        id: wait
+        env:
+          FIRE_NOW: ${{ inputs.fire_now }}
+        run: |
+          set -euo pipefail
+          if [ "${FIRE_NOW}" = "true" ]; then echo "fire=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          now=$(date +%s)
+          target=$(TZ=America/Chicago date -d 'today 03:00' +%s)
+          # Runs in this group never overlap, so a run that starts after 03:00 belongs to tomorrow; the one that fired has already finished.
+          [ "$target" -le "$now" ] && target=$(TZ=America/Chicago date -d 'tomorrow 03:00' +%s)
+          left=$((target - now))
+          hop=19800
+          echo "next 03:00 America/Chicago in ${left} s"
+          if [ "$left" -le "$hop" ]; then sleep "$left"; echo "fire=true" >> "$GITHUB_OUTPUT"; else sleep "$hop"; echo "fire=false" >> "$GITHUB_OUTPUT"; fi
+      - name: start the update
+        if: steps.wait.outputs.fire == 'true'
+        env:
+          KEY: ${{ secrets.CLOCK_DEPLOY_KEY }}
+          BELL_REPO: ${{ vars.BELL_REPO }}
+        run: |
+          set -euo pipefail
+          umask 077
+          d="$RUNNER_TEMP/bell"
+          mkdir -p "$d"
+          printf '%s\n' "$KEY" > "$d/key"
+          trap 'rm -f "$d/key"' EXIT
+          curl -fsS https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com " + .' > "$d/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i $d/key -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile=$d/known_hosts"
+          url="git@github.com:${BELL_REPO}.git"
+          git init -q "$d/repo"
+          cd "$d/repo"
+          git fetch -q --depth=1 --filter=tree:0 "$url" main
+          tag="clock-$(date -u +%Y%m%dT%H%M%SZ)-${GITHUB_RUN_ID}"
+          git push -q "$url" "FETCH_HEAD:refs/tags/${tag}"
+          echo "pushed ${tag}"
+      - name: next hop
+        if: always() && inputs.fire_now != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run clock.yml -R "${{ github.repository }}"
